@@ -650,7 +650,7 @@ async function fixture(options = {}) {
   let status = 200;
   let outcomes = {};
   const presses = [];
-  let press = { pressed: true, host: 'identity.example.com' };
+  let press = { pressed: true, host: 'identity.example.com', targetId: 'chosen-tab' };
   let look = { host: 'www.example.com', passwords: 0, signOut: true, markers: 0, textLength: 500 };
   const looks = [];
   const forwards = [];
@@ -1208,7 +1208,7 @@ test('a sign-in is confirmed only by the exact line and a signed-in page', () =>
       .confirmed,
     false,
   );
-  assert.equal(filledVerdict({ ...signedPage, signOut: false }).cause, 'not_finished');
+  assert.equal(filledVerdict({ ...signedPage, signOut: false }).cause, 'no_marker');
   assert.equal(signinVerdict(said, { ...signedPage, signOut: false, markers: 1 }).confirmed, true);
   const freeForm = {
     turn: 'succeeded',
@@ -1293,6 +1293,7 @@ test('each failure gets one fixed cause, and the stored reason holds no long num
 
 test('the page check looks at the newest tab of the site, preferring the host Nod reported', () => {
   const tab = (url, id) => ({
+    id,
     type: 'page',
     url,
     webSocketDebuggerUrl: `ws://127.0.0.1:9223/${id}`,
@@ -1314,6 +1315,9 @@ test('the page check looks at the newest tab of the site, preferring the host No
     'https://www.viking.com/travel-advisor',
   );
   assert.equal(pickTarget(targets, ['ncl.com']), undefined);
+  assert.equal(pickTarget(targets, ['viking.com'], 'login.viking.com', 'd')?.id, 'd');
+  assert.equal(pickTarget(targets, ['viking.com'], 'login.viking.com', 'gone'), undefined);
+  assert.equal(pickTarget(targets, ['viking.com'], undefined, 'a'), undefined);
   const checks = parseSigninChecks(
     JSON.stringify({
       sites: {
@@ -1787,6 +1791,7 @@ test('the press finds one filled form on the site and clicks its one button, and
     },
     {
       type: 'page',
+      id: 'b',
       url: 'https://identity.pleasantadvisor.com/authenticationendpoint/login.do',
       webSocketDebuggerUrl: 'ws://127.0.0.1:9223/b',
     },
@@ -1804,6 +1809,7 @@ test('the press finds one filled form on the site and clicks its one button, and
   assert.deepEqual(await pressFilledForm({ port: 9223, hosts, send }), {
     pressed: true,
     host: 'identity.pleasantadvisor.com',
+    targetId: 'b',
   });
   assert.deepEqual(sent, [
     ['ws://127.0.0.1:9223/b', [['Runtime.evaluate', null]]],
@@ -1857,7 +1863,7 @@ test('with the switch on, a missing Vault login on a browser-filled form is pres
   await f.scan();
   assert.equal(f.calls.length, 1);
   assert.equal(f.presses.length, 1);
-  assert.equal(f.looks.at(-1).prefer, 'identity.example.com');
+  assert.equal(f.looks.at(-1).targetId, 'chosen-tab');
   assert.match(
     await f.read('log.txt'),
     / ncl confirmed sign-in outcome read after the browser-filled sign-in\n$/,
@@ -1874,6 +1880,30 @@ test('with the switch on, a missing Vault login on a browser-filled form is pres
     ],
   );
   assert.doesNotMatch(JSON.stringify(kept), /password":|username/i);
+});
+
+test('a returned homepage without an account marker leaves the submit unconfirmed without a strike', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  await writeFile(
+    join(f.dataDir, checksFile),
+    JSON.stringify({ sites: { ncl: { browserFilled: true } } }),
+  );
+  f.setLook({ host: 'www.ncl.com', passwords: 0, signOut: false, markers: 0, textLength: 900 });
+  await f.drop('return.json', JSON.stringify({ site: 'ncl' }));
+  await f.scan();
+  f.setOutcome('u1', { turn: 'waiting', signin: 'none', reply: '' });
+  await f.scan();
+  f.advance(21_000);
+  await f.scan();
+  const result = JSON.parse(await f.read('replies/ncl.json'));
+  assert.equal(result.confirmed, false);
+  assert.equal(result.cause, 'no_marker');
+  assert.equal(
+    JSON.parse(await readFile(join(f.dataDir, stateFile), 'utf8')).strikes.ncl,
+    undefined,
+  );
+  assert.equal(f.presses.length, 1);
 });
 
 test('a browser-filled press that meets an error page stops with its cause and counts toward a pause', async (t) => {

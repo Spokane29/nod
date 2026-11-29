@@ -922,7 +922,7 @@ export const filledProbe = `(() => {
   return { ok: true, x: box.left + box.width / 2, y: box.top + box.height / 2 };
 })()`;
 
-export function pickTarget(targets, hosts, prefer) {
+export function pickTarget(targets, hosts, prefer, targetId) {
   const pages = (Array.isArray(targets) ? targets : []).filter((target) => {
     if (target?.type !== 'page' || typeof target.webSocketDebuggerUrl !== 'string') return false;
     try {
@@ -932,6 +932,7 @@ export function pickTarget(targets, hosts, prefer) {
       return false;
     }
   });
+  if (targetId) return pages.find((target) => target.id === targetId);
   if (prefer)
     for (const target of pages) if (new URL(target.url).hostname === prefer) return target;
   return pages[0];
@@ -991,13 +992,13 @@ async function cdpEvaluate(address, expression, timeoutMs) {
   return result.result.value;
 }
 
-async function siteTarget(port, hosts, prefer, timeoutMs) {
+async function siteTarget(port, hosts, prefer, timeoutMs, targetId) {
   if (!/^\d{2,5}$/.test(String(port))) return undefined;
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) return undefined;
-  const target = pickTarget(await response.json(), hosts, prefer);
+  const target = pickTarget(await response.json(), hosts, prefer, targetId);
   if (!target) return undefined;
   const address = new URL(target.webSocketDebuggerUrl);
   return address.hostname === '127.0.0.1' || address.hostname === 'localhost' ? target : undefined;
@@ -1012,7 +1013,8 @@ export async function pressFilledForm({
   send = cdpSend,
 }) {
   const target = await siteTarget(port, hosts, prefer, timeoutMs);
-  if (!target) return { pressed: false, reason: 'no tab on the site' };
+  if (typeof target?.id !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(target.id))
+    return { pressed: false, reason: 'no tab on the site' };
   const host = new URL(target.url).hostname;
   const [probe] = await send(
     target.webSocketDebuggerUrl,
@@ -1035,7 +1037,7 @@ export async function pressFilledForm({
     ],
     timeoutMs,
   );
-  return { pressed: true, host };
+  return { pressed: true, host, targetId: target.id };
 }
 
 export function cdpPressFilled(dataDir, foreground = false) {
@@ -1081,7 +1083,7 @@ export function filledVerdict(look, check = {}) {
   const page = pageVerdict(look, check);
   return {
     confirmed: page.ok,
-    cause: page.cause === 'no_marker' ? 'not_finished' : page.cause,
+    cause: page.cause,
     reason,
   };
 }
@@ -1091,8 +1093,16 @@ export async function sessionPresent(address, url, name, timeoutMs, send = cdpSe
   return (result?.cookies ?? []).some((cookie) => cookie?.name === name);
 }
 
-export async function readSitePage({ port, hosts, markers, prefer, cookie, timeoutMs = 5000 }) {
-  const target = await siteTarget(port, hosts, prefer, timeoutMs);
+export async function readSitePage({
+  port,
+  hosts,
+  markers,
+  prefer,
+  cookie,
+  targetId,
+  timeoutMs = 5000,
+}) {
+  const target = await siteTarget(port, hosts, prefer, timeoutMs, targetId);
   if (!target) return undefined;
   const look = await cdpEvaluate(target.webSocketDebuggerUrl, pageProbe(markers), timeoutMs);
   const session = cookie
@@ -1115,9 +1125,9 @@ export async function readSitePage({ port, hosts, markers, prefer, cookie, timeo
 }
 
 export function cdpPageCheck(dataDir) {
-  return async ({ hosts, markers, prefer, cookie }) => {
+  return async ({ hosts, markers, prefer, cookie, targetId }) => {
     const port = ((await readSmall(join(dataDir, 'browser-cdp'), 64)) ?? '').trim();
-    return readSitePage({ port, hosts, markers, prefer, cookie }).catch(() => undefined);
+    return readSitePage({ port, hosts, markers, prefer, cookie, targetId }).catch(() => undefined);
   };
 }
 
@@ -1684,6 +1694,7 @@ export function startSigninInbox(options) {
                   markers: check.signedIn,
                   ...(check.sessionCookie ? { cookie: check.sessionCookie } : {}),
                   prefer: entry.host,
+                  targetId: entry.targetId,
                 }),
               )
               .catch(() => undefined)
@@ -1743,6 +1754,7 @@ export function startSigninInbox(options) {
             checkAt: clock() + filledWaitMs,
             filled: true,
             host: pressed.host,
+            targetId: pressed.targetId,
             turnId,
             ...(entry.retried ? { retried: true } : {}),
           });
