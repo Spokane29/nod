@@ -565,9 +565,10 @@ test('the limits cover site, hour, day and total, and a lost state file holds fo
     assert.equal(daily.check(site, clock).reason, `rate limit: ${limit} requests per site per day`);
   }
   assert.equal(daily.check('b', clock).state, 'ok');
-  while (daily.state.accepted.length < totalDailyLimit) {
-    assert.equal(daily.check('b', clock).state, 'ok');
-    daily.record('b', clock);
+  for (let n = 0; daily.state.accepted.length < totalDailyLimit; n++) {
+    const site = `b${n % 8}`;
+    assert.equal(daily.check(site, clock).state, 'ok');
+    daily.record(site, clock);
     clock += 10 * 60_000;
   }
   assert.match(daily.check('b', clock).reason, new RegExp(`${totalDailyLimit} requests per day`));
