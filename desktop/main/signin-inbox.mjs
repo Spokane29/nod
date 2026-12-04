@@ -6,10 +6,8 @@ import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 
 export const requestBytes = 2048;
-export const siteIntervalMs = 10 * 60_000;
+export const siteIntervalMs = 2 * 60_000;
 export const hourlyLimit = 20;
-const defaultSiteDailyLimit = 16;
-const siteDailyLimits = new Map([['cruisingpower', 30]]);
 export const totalDailyLimit = 100;
 export const deferralMs = 15 * 60_000;
 export const unconfirmedLimit = 2;
@@ -634,15 +632,12 @@ export function createGate(options) {
       const recent = state.accepted.filter(([, at]) => now - at < day);
       const last = recent.filter(([name]) => name === site).map(([, at]) => at);
       if (last.some((at) => now - at < siteMs))
-        return { state: 'reject', reason: 'rate limit: one request per site every 10 minutes' };
-      if (recent.filter(([, at]) => now - at < hour).length >= hourlyLimit)
-        return { state: 'reject', reason: `rate limit: ${hourlyLimit} requests per hour` };
-      const siteDailyLimit = siteDailyLimits.get(site) ?? defaultSiteDailyLimit;
-      if (last.length >= siteDailyLimit)
         return {
           state: 'reject',
-          reason: `rate limit: ${siteDailyLimit} requests per site per day`,
+          reason: `rate limit: one request per site every ${Math.round(siteMs / 60_000)} minutes`,
         };
+      if (recent.filter(([, at]) => now - at < hour).length >= hourlyLimit)
+        return { state: 'reject', reason: `rate limit: ${hourlyLimit} requests per hour` };
       if (recent.length >= totalDailyLimit)
         return { state: 'reject', reason: `rate limit: ${totalDailyLimit} requests per day` };
       return { state: 'ok' };

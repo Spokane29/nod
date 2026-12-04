@@ -535,8 +535,8 @@ test('the limits cover site, hour, day and total, and a lost state file holds fo
   clock += 11 * 60_000;
   assert.equal(gate.check('a', clock).state, 'ok');
   gate.record('a', clock);
-  assert.match(gate.check('a', clock + 599_000).reason, /one request per site/);
-  assert.equal(gate.check('a', clock + 601_000).state, 'ok');
+  assert.match(gate.check('a', clock + 119_000).reason, /one request per site every 2 minutes/);
+  assert.equal(gate.check('a', clock + 121_000).state, 'ok');
   for (let i = 0; i < hourlyLimit - 1; i++) gate.record(`s${i}x`, clock + 1000);
   assert.match(gate.check('fresh', clock + 5000).reason, /requests per hour/);
   await gate.save();
@@ -552,17 +552,12 @@ test('the limits cover site, hour, day and total, and a lost state file holds fo
   const daily = createGate({ file: join(dataDir, 'daily.json'), now: () => clock });
   await daily.load();
   clock += 11 * 60_000;
-  for (const [site, limit] of [
-    ['onesource', 16],
-    ['cruisingpower', 30],
-  ]) {
-    for (let i = 0; i < limit; i++) {
-      assert.equal(daily.check(site, clock).state, 'ok');
-      daily.record(site, clock);
-      assert.match(daily.check(site, clock + 599_000).reason, /one request per site/);
-      clock += 10 * 60_000;
-    }
-    assert.equal(daily.check(site, clock).reason, `rate limit: ${limit} requests per site per day`);
+  // No per-site daily limit: one site may use many requests; only the total stops it.
+  for (let i = 0; i < 40; i++) {
+    assert.equal(daily.check('onesource', clock).state, 'ok');
+    daily.record('onesource', clock);
+    assert.match(daily.check('onesource', clock + 119_000).reason, /one request per site/);
+    clock += 10 * 60_000;
   }
   assert.equal(daily.check('b', clock).state, 'ok');
   for (let n = 0; daily.state.accepted.length < totalDailyLimit; n++) {
