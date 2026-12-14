@@ -4,8 +4,8 @@ export function modelUsageLimit(text: string | undefined) {
   );
 }
 
-export function turnModelFailure(error: string | null | undefined) {
-  const text = error ?? '';
+export function turnModelFailure(text: string | null | undefined) {
+  if (!text) return undefined;
   const provider =
     /^The model request failed: ([A-Za-z0-9 .-]{1,40}) \/ /.exec(text)?.[1] ??
     /^([A-Za-z0-9 .-]{1,40}) failed the last request to \S+ \(/.exec(text)?.[1];
