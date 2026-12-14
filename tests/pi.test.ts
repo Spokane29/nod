@@ -3347,6 +3347,27 @@ function chatgptFixtureCredential() {
   };
 }
 
+test('ChatGPT discovery only makes Astra 6.3 available when the subscription lists it', async () => {
+  const { createPiModelBackend } = await import('../src/providers/pi/models.ts');
+  let visibility = 'hide';
+  const slug = 'gpt-6.3-astra';
+  const backend = createPiModelBackend({
+    fetch: async () => Response.json({ models: [{ slug, visibility }, { slug: 'gpt-6-astra' }] }),
+  });
+  const discover = () => backend.catalog('openai', 'subscription', chatgptFixtureCredential());
+  assert.deepEqual(
+    (await discover()).map((model) => model.choice.id),
+    ['gpt-6-astra'],
+  );
+  visibility = 'list';
+  const models = await discover();
+  const matches = models.filter((model) => model.choice.id === slug);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0]!.spec.id, slug);
+  assert.ok(matches[0]!.choice.efforts.includes('medium'));
+  assert.equal(models.find((model) => model.choice.id === 'gpt-6-astra')?.spec.id, 'gpt-6-astra');
+});
+
 async function chatgptIssuer() {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const keys = { keys: [{ ...(await exportJWK(publicKey)), kid: 'fixture', alg: 'RS256' }] };

@@ -831,6 +831,16 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         const ids = new Set(
           list.filter((m) => !m.visibility || m.visibility === 'list').map((m) => m.slug ?? m.id),
         );
+        const astra = 'gpt-6.3-astra';
+        if (
+          provider === 'openai' &&
+          method === 'subscription' &&
+          ids.has(astra) &&
+          !local.some((model) => model.id === astra)
+        ) {
+          const base = local.find((model) => model.id === 'gpt-6-astra');
+          if (base) local = [...local, { ...base, id: astra, name: 'GPT-6.3-Astra' }];
+        }
         return local.filter((m) => ids.has(m.id)).map(definition);
       }
       const list = entries(

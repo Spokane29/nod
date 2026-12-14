@@ -1328,6 +1328,20 @@ export function createModelService(options: {
         }
       });
       await reload();
+      const preferred = loadModelPolicy()?.chat?.[0]?.split('@')[0];
+      if (preferred === 'gpt-6.3-astra') {
+        for (const row of rows) {
+          if (
+            row.provider === 'openai' &&
+            row.method === 'subscription' &&
+            row.status === 'connected' &&
+            !row.models.some((model) => model.choice.id === preferred)
+          )
+            await refreshCatalog(row.id).catch((error: unknown) =>
+              logFailure('model_refresh_failed', error),
+            );
+        }
+      }
       const sources = Object.entries(options.bootstrap?.credentials ?? {}).sort(
         ([a], [b]) =>
           Number(b === options.bootstrap?.provider) - Number(a === options.bootstrap?.provider),
