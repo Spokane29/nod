@@ -207,7 +207,7 @@ const numeric = (value, shape) =>
 
 export function holdDetails(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const keys = Object.keys(value).filter((key) => key !== 'ages');
+  const keys = Object.keys(value).filter((key) => key !== 'ages' && key !== 'homes');
   if (keys.length !== holdFields.length || !holdFields.every((key) => keys.includes(key)))
     return undefined;
   const ship = tidy(value.ship);
@@ -226,6 +226,21 @@ export function holdDetails(value) {
     (!Array.isArray(ages) ||
       ages.length !== guests ||
       !ages.every((age) => Number.isInteger(age) && age >= 0 && age <= 120))
+  )
+    return undefined;
+  const homes = value.homes;
+  const place = /^(?:[\p{L}][\p{L}\p{M} .'’\-]{0,59})?$/u;
+  if (
+    homes !== undefined &&
+    (!ages ||
+      !Array.isArray(homes) ||
+      homes.length !== guests ||
+      !homes.every(
+        (pair) =>
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          pair.every((v) => typeof v === 'string' && place.test(v) && !/[\r\n]/.test(v)),
+      ))
   )
     return undefined;
   const date = typeof sailDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sailDate);
@@ -249,7 +264,17 @@ export function holdDetails(value) {
     !/^[A-Za-z0-9][A-Za-z0-9-]{2,39}$/.test(yesId)
   )
     return undefined;
-  return { ship, sailDate, category, guests, maxTotal, currency, yesId, ...(ages ? { ages } : {}) };
+  return {
+    ship,
+    sailDate,
+    category,
+    guests,
+    maxTotal,
+    currency,
+    yesId,
+    ...(ages ? { ages } : {}),
+    ...(homes ? { homes } : {}),
+  };
 }
 
 export function holdSignature(key, site, job, ref, hold) {
@@ -259,6 +284,7 @@ export function holdSignature(key, site, job, ref, hold) {
     ref,
     ...(hold ? holdFields.map((field) => String(hold[field])) : ['']),
     ...(Array.isArray(hold?.ages) ? [hold.ages.join(',')] : []),
+    ...(hold?.homes ? [JSON.stringify(hold.homes)] : []),
   ];
   return createHmac('sha256', key).update(lines.join('\n')).digest('hex');
 }
@@ -273,6 +299,7 @@ function holdTexts(raw, hold) {
     ]),
   ]);
   if (hold.ages) choices.push([...new Set([raw.ages.map(String).join(','), hold.ages.join(',')])]);
+  if (hold.homes) choices.push([JSON.stringify(hold.homes)]);
   return choices.reduce(
     (texts, options) => texts.flatMap((text) => options.map((option) => [...text, option])),
     [[]],
@@ -561,6 +588,69 @@ export async function prepareSigninInbox(options) {
   };
 }
 
+// Bind the single retry to all original signed facts (including the customer's consent), except the residence being corrected.
+function originalHold(site, ref, { homes: _homes, ...original }) {
+  return createHash('sha256')
+    .update(JSON.stringify([site, ref, original]))
+    .digest('hex');
+}
+
+export async function legacyGuestReceipt({
+  result,
+  at,
+  now,
+  acceptedDirectory,
+  sites,
+  policy,
+  outcome,
+}) {
+  if (
+    !result.hold?.homes ||
+    result.site !== 'onesource' ||
+    result.job !== 'autohold' ||
+    !Number.isFinite(at) ||
+    now < at ||
+    now - at > 2 * day
+  )
+    return null;
+  try {
+    // The persisted hold timestamp identifies the exact inbox file Nod consumed, including its signature.
+    const stamp = pacificStamp(new Date(at));
+    const base = join(acceptedDirectory, `${result.key}-${stamp.file}`);
+    const original = validateRequest(await readSmall(`${base}.json`, requestBytes), sites, policy);
+    const accepted = JSON.parse(await readSmall(`${base}.result.json`, 8192));
+    if (
+      !original.ok ||
+      !original.hold ||
+      original.hold.homes ||
+      original.key !== result.key ||
+      original.ref !== result.ref ||
+      accepted.site !== result.site ||
+      accepted.job !== result.job ||
+      accepted.ref !== result.ref ||
+      accepted.acceptedAt !== stamp.text ||
+      typeof accepted.turnId !== 'string' ||
+      !accepted.turnId
+    )
+      return null;
+    const receipt = originalHold(original.key, original.ref, original.hold);
+    if (receipt !== originalHold(result.key, result.ref, result.hold)) return null;
+    const turn = await outcome(accepted.turnId);
+    if (turn?.turn !== 'succeeded' || typeof turn.reply !== 'string' || !missingOnly(turn.reply))
+      return null;
+    return receipt;
+  } catch {
+    return null;
+  }
+}
+
+function missingOnly(reply) {
+  return (
+    /^NO-HOLD\s+NEEDS-GUEST-DETAILS\b/i.test(reply.trim()) &&
+    !/(?:^|\n)\s*BOOKING\s|\bhold (?:was )?placed\b/i.test(reply)
+  );
+}
+
 export function createGate(options) {
   const { file } = options;
   const clock = options.now ?? Date.now;
@@ -589,6 +679,7 @@ export function createGate(options) {
           strikes: data.strikes && typeof data.strikes === 'object' ? data.strikes : {},
           blocked: data.blocked && typeof data.blocked === 'object' ? data.blocked : {},
           pending: data.pending && typeof data.pending === 'object' ? data.pending : {},
+          guestRetry: data.guestRetry && typeof data.guestRetry === 'object' ? data.guestRetry : {},
           held: data.held && typeof data.held === 'object' ? data.held : {},
           placed: data.placed && typeof data.placed === 'object' ? data.placed : {},
         };
@@ -609,10 +700,13 @@ export function createGate(options) {
       state.accepted = state.accepted.filter(([, at]) => now - at < day);
       await writeAtomic(file, JSON.stringify(state));
     },
-    check(site, now, ref) {
+    check(site, now, ref, hold, legacyReceipt) {
       if (now < holdUntil) return { state: 'wait' };
       if (site.endsWith('.autohold')) {
-        if (state.held[ref]) return { state: 'reject', reason: 'this quote was already held once' };
+        const permit = state.guestRetry?.[ref] ?? legacyReceipt;
+        const canRetry = !!hold?.homes && permit === originalHold(site, ref, hold);
+        if (state.held[ref] && !canRetry)
+          return { state: 'reject', reason: 'this quote was already held once' };
         const today = state.accepted.filter(
           ([name, at]) => name.endsWith('.autohold') && now - at < day,
         );
@@ -645,9 +739,18 @@ export function createGate(options) {
     record(site, now) {
       state.accepted.push([site, now]);
     },
-    track(site, turnId, now, ref) {
+    track(site, turnId, now, ref, hold) {
       state.pending[site] = { turnId, at: now, ...(ref ? { ref } : {}) };
-      if (site.endsWith('.autohold') && ref) state.held[ref] = now;
+      if (site.endsWith('.autohold') && ref) {
+        if (!state.held[ref] && hold) state.pending[site].original = originalHold(site, ref, hold);
+        if (state.guestRetry) delete state.guestRetry[ref];
+        state.held[ref] = now;
+      }
+    },
+    retryGuestDetails(site, reply) {
+      const pending = state.pending[site];
+      if (!pending?.original || !missingOnly(reply)) return;
+      (state.guestRetry ??= {})[pending.ref] = pending.original;
     },
     placed(site, booking) {
       if (booking) state.placed[booking] = site;
@@ -1393,10 +1496,11 @@ export function startSigninInbox(options) {
       await reject(name, '', 'file is quarantined', identity);
       return 'done';
     }
-    const result = validateRequest(text, sites, {
+    const policy = {
       sites: options.autohold,
       key: signedRequest.test(text) ? await options.holdKey?.().catch(() => undefined) : undefined,
-    });
+    };
+    const result = validateRequest(text, sites, policy);
     if (!result.ok) {
       await reject(
         name,
@@ -1406,7 +1510,20 @@ export function startSigninInbox(options) {
       );
       return 'done';
     }
-    const decision = gate.check(result.key, now, result.ref);
+    const at = result.ref && gate.state.held[result.ref];
+    const receipt =
+      at && result.hold?.homes && !gate.state.guestRetry?.[result.ref]
+        ? await legacyGuestReceipt({
+            result,
+            at,
+            now,
+            acceptedDirectory,
+            sites,
+            policy,
+            outcome: options.outcome,
+          })
+        : null;
+    const decision = gate.check(result.key, now, result.ref, result.hold, receipt);
     if (decision.state === 'reject') {
       await reject(name, result.key, decision.reason, identity);
       return 'done';
@@ -1502,7 +1619,8 @@ export function startSigninInbox(options) {
       await log(result.key, 'rejected', failure);
       return 'done';
     }
-    if (typeof posted.turnId === 'string') gate.track(result.key, posted.turnId, now, result.ref);
+    if (typeof posted.turnId === 'string')
+      gate.track(result.key, posted.turnId, now, result.ref, result.hold);
     await gate.save().catch(() => {});
     await writeNew(
       join(acceptedDirectory, `${base}.result.json`),
@@ -1723,6 +1841,14 @@ export function startSigninInbox(options) {
             reason: '',
           }
         : await judge(key, outcome, done);
+      if (
+        done &&
+        outcome.turn === 'succeeded' &&
+        !verdict.confirmed &&
+        key.endsWith('.autohold') &&
+        typeof outcome.reply === 'string'
+      )
+        gate.retryGuestDetails(key, outcome.reply);
       if (verdict.confirmed && key.endsWith('.autohold'))
         gate.placed(key.split('.')[0], heldBooking(outcome.reply));
       if (verdict.confirmed && key.endsWith('.release')) gate.placed(ref);
