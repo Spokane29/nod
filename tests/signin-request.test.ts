@@ -221,6 +221,9 @@ test('a no-ask hold needs its details and tells Nod when to stop', async () => {
     '`2027-03-14`',
     '`2410.5 USD`',
     'PRICE-ABOVE-MAX',
+    'automatic hold instructions',
+    'Never resubmit',
+    'Omit all confirmation lines on a NO-HOLD',
     'never pay',
   ])
     assert.ok(text.includes(part), part);
