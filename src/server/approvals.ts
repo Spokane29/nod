@@ -251,6 +251,8 @@ export async function turnOrigin(turnId: string) {
       source: origin.source,
       sideJob:
         origin.session_id !== origin.thread_id && (origin.source_id ?? '').startsWith('inbox:'),
+      // A courtesy-hold job from the signed sign-in inbox (4Vacations autohold, 2026-12-18).
+      autohold: (origin.source_id ?? '').startsWith('inbox:autohold:'),
       messageIds: said,
       channel: current.channel,
       scheduleInstruction: run?.authority ?? undefined,
