@@ -207,7 +207,7 @@ const numeric = (value, shape) =>
 
 export function holdDetails(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const keys = Object.keys(value).filter((key) => key !== 'ages' && key !== 'homes');
+  const keys = Object.keys(value).filter((key) => !['ages', 'homes', 'genders'].includes(key));
   if (keys.length !== holdFields.length || !holdFields.every((key) => keys.includes(key)))
     return undefined;
   const ship = tidy(value.ship);
@@ -243,6 +243,15 @@ export function holdDetails(value) {
       ))
   )
     return undefined;
+  const genders = value.genders;
+  if (
+    genders !== undefined &&
+    (!ages ||
+      !Array.isArray(genders) ||
+      genders.length !== guests ||
+      !genders.every((gender) => gender === 'Female' || gender === 'Male'))
+  )
+    return undefined;
   const date = typeof sailDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sailDate);
   if (
     typeof ship !== 'string' ||
@@ -274,6 +283,7 @@ export function holdDetails(value) {
     yesId,
     ...(ages ? { ages } : {}),
     ...(homes ? { homes } : {}),
+    ...(genders ? { genders } : {}),
   };
 }
 
@@ -285,6 +295,7 @@ export function holdSignature(key, site, job, ref, hold) {
     ...(hold ? holdFields.map((field) => String(hold[field])) : ['']),
     ...(Array.isArray(hold?.ages) ? [hold.ages.join(',')] : []),
     ...(hold?.homes ? [JSON.stringify(hold.homes)] : []),
+    ...(hold?.genders ? [`genders=${JSON.stringify(hold.genders)}`] : []),
   ];
   return createHmac('sha256', key).update(lines.join('\n')).digest('hex');
 }
@@ -300,6 +311,7 @@ function holdTexts(raw, hold) {
   ]);
   if (hold.ages) choices.push([...new Set([raw.ages.map(String).join(','), hold.ages.join(',')])]);
   if (hold.homes) choices.push([JSON.stringify(hold.homes)]);
+  if (hold.genders) choices.push([`genders=${JSON.stringify(hold.genders)}`]);
   return choices.reduce(
     (texts, options) => texts.flatMap((text) => options.map((option) => [...text, option])),
     [[]],
@@ -376,6 +388,15 @@ export function validateRequest(text, sites, holds = {}) {
   }
   const url = sites.get(data.site);
   if (!url) return { ok: false, site: data.site, reason: 'site not in allow-list' };
+  if (
+    hold?.genders &&
+    (data.site !== 'onesource' || !/^https:\/\/(?:[a-z0-9-]+\.)*onesourcecruises\.com\//.test(url))
+  )
+    return {
+      ok: false,
+      site: data.site,
+      reason: 'hold guest genders are only accepted for OneSource',
+    };
   return {
     ok: true,
     site: data.site,

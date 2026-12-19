@@ -18,7 +18,7 @@ test('one legacy missing-city receipt matches the signed original hold, guest or
       job = 'autohold',
       ref = 'Q-5SRQ',
       route = site + '.' + job;
-    const sites = new Map([[site, 'https://example.test/']]),
+    const sites = new Map([[site, 'https://www.onesourcecruises.com/']]),
       policy = { sites: new Set([site]), key: 'fixture'.repeat(8) };
     const original = {
       ship: 'Regal Princess',
@@ -114,6 +114,30 @@ test('one legacy missing-city receipt matches the signed original hold, guest or
     gate.track(route, 'retry-turn', at + 1, ref, result.hold);
     gate.retryGuestDetails(route, 'NO-HOLD NEEDS-GUEST-DETAILS: Home City');
     assert.equal(gate.check(route, at + 2, ref, result.hold).state, 'reject');
+    const genders = ['Female', 'Male', 'Female', 'Male'];
+    const signedOriginal = { ...original, genders };
+    const signedCorrection = { ...signedOriginal, homes };
+    assert.equal(
+      await legacyGuestReceipt({ ...args, result: attempt(signedCorrection) }),
+      null,
+      'a correction cannot add gender details missing from the original',
+    );
+    await writeFile(base + '.json', signed(signedOriginal));
+    assert.ok(await legacyGuestReceipt({ ...args, result: attempt(signedCorrection) }));
+    assert.equal(await legacyGuestReceipt(args), null, 'a correction cannot drop signed genders');
+    const changed = { ...signedCorrection, genders: ['Male', 'Female', 'Female', 'Male'] };
+    assert.equal(
+      await legacyGuestReceipt({ ...args, result: attempt(changed) }),
+      null,
+      'a correction cannot reorder signed genders',
+    );
+    const signedGate = createGate({ file: join(dir, 'signed-state'), now: () => at, siteMs: 0 });
+    signedGate.track(route, 'signed-turn', at, ref, attempt(signedOriginal).hold);
+    signedGate.retryGuestDetails(route, 'NO-HOLD NEEDS-GUEST-DETAILS: Home City');
+    assert.equal(signedGate.check(route, at + 1, ref, attempt(signedCorrection).hold).state, 'ok');
+    assert.equal(signedGate.check(route, at + 1, ref, attempt(changed).hold).state, 'reject');
+    const stored = JSON.stringify(signedGate.state);
+    assert.doesNotMatch(stored, /Female|Male/);
     await writeFile(base + '.json', signed({ ...original, homes }));
     assert.equal(
       await legacyGuestReceipt(args),

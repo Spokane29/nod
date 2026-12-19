@@ -134,6 +134,96 @@ test('hostile allow-list entries are dropped when the list loads', () => {
   assert.equal(parseAllowList('{"sites":[]}'), undefined);
 });
 
+test('OneSource binds each guest gender to the signed hold payload', () => {
+  const key = 'fixture'.repeat(8);
+  const job = 'autohold';
+  const ref = 'Q-5JXW';
+  const site = 'onesource';
+  const url = 'https://www.onesourcecruises.com/onesource/login';
+  const allowed = new Map([...sites, [site, url]]);
+  const holds = { key, sites: new Set([site, 'ncl']) };
+  const hold = {
+    ship: 'Sun Princess',
+    sailDate: '2027-03-14',
+    category: 'BF',
+    guests: 2,
+    maxTotal: 1200,
+    currency: 'USD',
+    yesId: 'yes-1042',
+    ages: [38, 36],
+    homes: [
+      ['Seattle', 'WA'],
+      ['Tacoma', 'WA'],
+    ],
+  };
+  const genders = ['Female', 'Male'];
+  const lines = [
+    site,
+    job,
+    ref,
+    'Sun Princess',
+    '2027-03-14',
+    'BF',
+    2,
+    1200,
+    'USD',
+    'yes-1042',
+    '38,36',
+    JSON.stringify(hold.homes),
+  ];
+  const sign = (lines) => createHmac('sha256', key).update(lines.join('\n')).digest('hex');
+  const legacy = sign(lines);
+  const current = sign([...lines, 'genders=["Female","Male"]']);
+  const details = { ...hold, genders };
+  const validate = (details, sig = current, siteKey = site, allowList = allowed) =>
+    validateRequest(
+      JSON.stringify({ site: siteKey, job, ref, hold: details, sig }),
+      allowList,
+      holds,
+    );
+  assert.equal(holdSignature(key, site, job, ref, hold), legacy);
+  assert.equal(holdSignature(key, site, job, ref, details), current);
+  assert.deepEqual(validate(hold, legacy).hold, hold);
+  assert.deepEqual(validate(details).hold, details);
+  for (const failure of [
+    validate({ ...details, genders: ['Male', 'Female'] }),
+    validate({ ...details, genders: ['Male', 'Male'] }),
+    validate(details, legacy),
+    validate(hold),
+  ]) {
+    assert.deepEqual(failure, {
+      ok: false,
+      site,
+      reason: 'the request signature is missing or wrong',
+    });
+  }
+  for (const malformed of [
+    null,
+    [],
+    ['Female'],
+    ['Female', 'male'],
+    ['Female', 'Male '],
+    ['Female', 1],
+    'Female,Male',
+  ]) {
+    assert.deepEqual(validate({ ...details, genders: malformed }), {
+      ok: false,
+      site,
+      reason: 'bad hold details',
+    });
+  }
+  assert.equal(
+    validate({ ...details, ages: undefined, homes: undefined }).reason,
+    'bad hold details',
+  );
+  assert.equal(validate(details, holdSignature(key, 'ncl', job, ref, details), 'ncl').ok, false);
+  assert.equal(
+    validate(details, current, site, new Map([[site, 'https://onesourcecruises.com.example.org/']]))
+      .ok,
+    false,
+  );
+});
+
 test('a hold without asking needs an approved site, a valid signature and clean details', () => {
   const key = 'k'.repeat(40);
   const hold = {

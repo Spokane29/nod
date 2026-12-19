@@ -249,6 +249,34 @@ test('a no-ask hold needs its details and tells Nod when to stop', async () => {
       .statusCode,
     200,
   );
+  const genders = ['Female', 'Male', 'Female', 'Male'];
+  for (const payload of [
+    { url, hold: { ...family, genders: ['Female'] } },
+    { url, hold: { ...family, genders: ['female', 'Male', 'Female', 'Male'] } },
+    { url, hold: { ...family, genders, ages: undefined } },
+    { url: 'https://onesourcecruises.com.example.org/', hold: { ...family, genders } },
+  ]) {
+    assert.notEqual((await post({ job: 'autohold', ref: 'Q-6AAA', ...payload })).statusCode, 200);
+  }
+  assert.equal(submitted.length, 1);
+  assert.equal(
+    (await post({ url, job: 'autohold', ref: 'Q-6AAA', hold: { ...family, genders } })).statusCode,
+    200,
+  );
+  assert.ok(!submitted[0]!.text.includes(JSON.stringify(genders)));
+  const withGender = submitted[1]!.text;
+  for (const part of [
+    JSON.stringify(genders),
+    'same guest number as its age and residence',
+    'Never guess a gender, guest name or date of birth',
+    'Do not repeat them in your reply',
+    'Leave optional paid extras',
+    'payment due after the hold is placed',
+    'If continuing requires Pay Now, a card, a charge or a purchase, stop',
+    'full total including taxes and fees',
+    'Never resubmit',
+  ])
+    assert.ok(withGender.includes(part), part);
 });
 
 test('the route refuses other addresses and extra fields', async () => {
