@@ -1824,7 +1824,8 @@ export function startSigninInbox(options) {
         continue;
       }
       const { turnId, at, ref } = entry;
-      const hold = key.endsWith('.hold');
+      // A hold job paused on an owner approval stays open (up to 12 h) so the hold is recorded once approved (Q-ESBN 2026-12-18: '.autohold' was read as finished at once).
+      const hold = key.endsWith('.hold') || key.endsWith('.autohold');
       let outcome;
       try {
         outcome = await options.outcome(turnId);
