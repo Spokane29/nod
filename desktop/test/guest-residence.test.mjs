@@ -85,6 +85,28 @@ test('one legacy missing-city receipt matches the signed original hold, guest or
       }),
       null,
     );
+    // Nod's real OneSource reply (Q-ESBN 2026-12-18): "No hold was placed" and "BOOKING UNKNOWN" mean nothing was held.
+    assert.equal(
+      await legacyGuestReceipt({
+        ...args,
+        outcome: async () => ({
+          turn: 'succeeded',
+          reply:
+            'NO-HOLD NEEDS-GUEST-DETAILS: OneSource requires the guests\u2019 Home City, which wasn\u2019t provided.\n\nNo hold was placed or payment made for Q-1. The signed-in portal is left open.\n\nBOOKING UNKNOWN EXPIRES UNKNOWN\nDEPOSIT UNKNOWN',
+        }),
+      }),
+      receipt,
+    );
+    assert.equal(
+      await legacyGuestReceipt({
+        ...args,
+        outcome: async () => ({
+          turn: 'succeeded',
+          reply: 'NO-HOLD NEEDS-GUEST-DETAILS: Home City.\nThe hold was placed anyway.',
+        }),
+      }),
+      null,
+    );
     const gate = createGate({ file: join(dir, 'state'), now: () => at, siteMs: 0 });
     gate.track(route, 'old-turn', at, ref);
     assert.equal(gate.check(route, at + 1, ref, result.hold).state, 'reject');

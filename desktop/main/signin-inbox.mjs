@@ -647,7 +647,9 @@ export async function legacyGuestReceipt({
 function missingOnly(reply) {
   return (
     /^NO-HOLD\s+NEEDS-GUEST-DETAILS\b/i.test(reply.trim()) &&
-    !/(?:^|\n)\s*BOOKING\s|\bhold (?:was )?placed\b/i.test(reply)
+    // A real booking line has a number; "BOOKING UNKNOWN" and "No hold was placed" mean nothing was held
+    // (Q-ESBN 2026-12-18: Nod's own NO-HOLD reply carried both, and the one allowed retry was refused).
+    !/(?:^|\n)\s*BOOKING\s+(?!UNKNOWN\b)|(?<!\bno\s)\bhold (?:was )?placed\b/i.test(reply)
   );
 }
 
