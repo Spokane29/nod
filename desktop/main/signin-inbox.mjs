@@ -780,9 +780,14 @@ export function createGate(options) {
 }
 
 export function heldBooking(reply) {
-  return /^BOOKING ([A-Za-z0-9][A-Za-z0-9-]{2,23}) EXPIRES \S/m.exec(
-    typeof reply === 'string' ? reply : '',
-  )?.[1];
+  if (typeof reply !== 'string' || /^\s*NO-HOLD\b/im.test(reply)) return;
+  const lines = reply
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^BOOKING\s/i.test(line));
+  if (lines.length !== 1) return;
+  const booking = /^BOOKING ([A-Za-z0-9][A-Za-z0-9-]{2,23}) EXPIRES \S/.exec(lines[0])?.[1];
+  if (booking && !/^(?:UNKNOWN|NONE|N-A|TBD|PENDING|UNAVAILABLE)$/i.test(booking)) return booking;
 }
 
 export function outcomeConfirmed(outcome, key = '', ref = '') {

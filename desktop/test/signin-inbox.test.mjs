@@ -274,6 +274,20 @@ test('a hold without asking needs an approved site, a valid signature and clean 
     'ABC123',
   );
   assert.equal(heldBooking('NO-HOLD PRICE-ABOVE-MAX'), undefined);
+  for (const reply of [
+    'BOOKING UNKNOWN EXPIRES UNKNOWN',
+    'NO-HOLD NEEDS-GUEST-DETAILS\nNo hold was placed.\nBOOKING UNKNOWN EXPIRES UNKNOWN',
+    'NO-HOLD OTHER\nBOOKING ABC123 EXPIRES Friday',
+    'BOOKING ABC123 EXPIRES Friday\nBOOKING XYZ123 EXPIRES Friday',
+    'BOOKING Pending EXPIRES UNKNOWN',
+  ]) {
+    assert.equal(heldBooking(reply), undefined);
+    assert.equal(
+      outcomeConfirmed({ turn: 'succeeded', signin: 'none', reply }, 'ncl.autohold'),
+      false,
+    );
+  }
+  assert.equal(heldBooking('BOOKING ABC123 EXPIRES UNKNOWN'), 'ABC123');
   assert.equal(
     outcomeConfirmed({ turn: 'succeeded', signin: 'none', reply: 'NO-HOLD OTHER' }, 'ncl.autohold'),
     false,

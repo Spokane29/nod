@@ -220,7 +220,6 @@ import { createPayments } from './payments.ts';
 import { BrowserConnectionError, createBrowserConnections } from './browser-connections.ts';
 import { cachedIcons, registerLinkOpened } from './link-previews.ts';
 import { appPages } from '../shared/app-links.ts';
-// Portals where 4Vacations courtesy holds are approved (signin-allow.json "autohold": true). Add a host only with Bill's yes.
 const autoholdHosts = ['onesourcecruises.com'];
 function autoholdHost(origin: string | undefined) {
   try {
@@ -2332,10 +2331,6 @@ async function initializeApplication(
       },
       browserStep: async (turn, request, signal) => {
         const args = browserStepArgs(request);
-        // Bill 2026-12-18 ("the bot should hold the booking", "do everything possible to make the holds work"):
-        // a signed 4Vacations courtesy-hold job runs its page steps on the hold portal without an approval card.
-        // Only the main job (not a helper), only on autohold portal hosts; pay, sign_in and Vault use stay gated,
-        // and the job message itself forbids payment, cards, new terms and other bookings.
         if (
           !request.subagent &&
           autoholdHost(request.page.origin) &&
