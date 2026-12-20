@@ -80,7 +80,7 @@ function classicVacationsId(url: string) {
 const twoStepHosts = new Set(['connect.azamara.com']);
 function twoStepSignin(url: string) {
   return twoStepHosts.has(new URL(url).hostname)
-    ? 'This sign-in form has two steps. The first screen shows only the Email field: use sign_in with the saved Vault login and pass the button that continues (such as Next or Sign In) as the submit control. Then wait for the Password field and use sign_in again with the same saved Vault login to fill the password, passing the sign-in button as the submit control. A form that still shows only the Email field is not finished. '
+    ? 'This sign-in form has two steps. The first screen shows only the Email field: use sign_in with the saved Vault login and pass the button that continues (such as Next or Sign In) as the submit control. Then wait for the Password field and use sign_in again with the same saved Vault login to fill the password, passing the sign-in button as the submit control. If the page then asks which way to verify (such as Email or Password), choose Password with its own Select button: this picks how to sign in and books nothing. A form that still shows only the Email field is not finished. '
     : '';
 }
 
