@@ -87,6 +87,15 @@ test('Classic Vacations gets its agency number before the usual Vault sign-in', 
   assert.doesNotMatch(signinMessage('https://classicvacations.com.example.org/'), /ID #/);
 });
 
+test('an email-first sign-in form is told to sign in twice', () => {
+  const message = signinMessage('https://connect.azamara.com/home');
+  assert.match(
+    message,
+    /two steps.*only the Email field.*use sign_in again with the same saved Vault login.*If the page shows a sign-in form/,
+  );
+  assert.doesNotMatch(signinMessage('https://secure.cruisingpower.com/'), /two steps/);
+});
+
 test('the sign-in message carries only the url', () => {
   assert.equal(
     signinMessage('https://secure.cruisingpower.com/'),
