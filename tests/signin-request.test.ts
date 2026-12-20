@@ -74,6 +74,19 @@ test('Disney agent sign-in fills both fields, chooses cruise search and only the
   assert.doesNotMatch(signinMessage('https://disneytravelagents.com/'), /Book a Cruise/);
 });
 
+test('Classic Vacations gets its agency number before the usual Vault sign-in', () => {
+  const url = 'https://www.classicvacations.com/v2/login';
+  assert.equal(signinUrl(url), url);
+  for (const message of [signinMessage(url), signinMessage(url, true)]) {
+    assert.match(
+      message,
+      /type the agency number 00451732 into the field labeled "ID #".*If the page shows a sign-in form, sign in with the saved Vault login.*as the submit control/,
+    );
+  }
+  assert.doesNotMatch(signinMessage('https://secure.cruisingpower.com/'), /ID #/);
+  assert.doesNotMatch(signinMessage('https://classicvacations.com.example.org/'), /ID #/);
+});
+
 test('the sign-in message carries only the url', () => {
   assert.equal(
     signinMessage('https://secure.cruisingpower.com/'),
