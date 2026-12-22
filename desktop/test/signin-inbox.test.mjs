@@ -55,6 +55,10 @@ import {
   signinVerdict,
   harnessHolds,
   harnessLocksPath,
+  alreadySignedIn,
+  lookAgainMs,
+  lookFreshMs,
+  readNewestPage,
 } from '../main/signin-inbox.mjs';
 
 const allowText = JSON.stringify({
@@ -770,6 +774,7 @@ async function fixture(options = {}) {
       presses.push(request);
       return press;
     },
+    siteLook: options.siteLook,
     pageCheck: async (request) => {
       looks.push(request);
       return typeof look === 'function' ? look(request) : look;
@@ -2263,4 +2268,215 @@ test('a second try waits while the backup tool holds the site', async (t) => {
   await f.scan();
   assert.equal(f.calls.length, 2);
   assert.equal(JSON.parse(f.calls[1].init.body).retry, true);
+});
+
+const portalLook = {
+  host: 'www.disneytravelagents.com',
+  title: 'Home',
+  passwords: 0,
+  signOut: true,
+  markers: 0,
+  textLength: 900,
+  captcha: false,
+  codeAsked: false,
+  loginError: false,
+  ageMs: 30_000,
+};
+
+test('a look says signed in only for a fresh, clean page on the start host', () => {
+  const url = 'https://www.disneytravelagents.com/';
+  const says = (change, check = {}) => alreadySignedIn({ ...portalLook, ...change }, check, url);
+  assert.equal(says({}), true);
+  assert.equal(says({ signOut: false, markers: 1 }), true);
+  for (const change of [
+    { ageMs: lookFreshMs + 1 },
+    { ageMs: undefined },
+    { ageMs: -1 },
+    { host: 'login.disneytravelagents.com' },
+    { host: 'other.disneytravelagents.com' },
+    { host: 'chromewebdata' },
+    { passwords: 1 },
+    { signOut: false },
+    { textLength: 3 },
+    { captcha: true },
+    { codeAsked: true },
+    { loginError: true },
+  ])
+    assert.equal(says(change), false, JSON.stringify(change));
+  assert.equal(says({}, { sessionCookie: 'Agent' }), false);
+  assert.equal(says({ session: false }, { sessionCookie: 'Agent' }), false);
+  assert.equal(says({ session: true }, { sessionCookie: 'Agent' }), true);
+  assert.equal(alreadySignedIn(undefined, {}, url), false);
+});
+
+test('the look reads every tab of the site, trusts the one loaded last, and only reads', async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => (globalThis.fetch = real));
+  const tab = (id, url) => ({
+    id,
+    type: 'page',
+    url,
+    webSocketDebuggerUrl: `ws://127.0.0.1:9223/${id}`,
+  });
+  let tabs = [
+    tab('old', 'https://www.example.com/home'),
+    tab('new', 'https://login.example.com/'),
+    tab('other', 'https://www.viking.com/'),
+  ];
+  globalThis.fetch = async () => new Response(JSON.stringify(tabs));
+  const values = {
+    old: { ...portalLook, host: 'www.example.com', ageMs: 200_000 },
+    new: { ...portalLook, host: 'login.example.com', passwords: 1, signOut: false, ageMs: 9_000 },
+  };
+  const sent = [];
+  const send = async (address, commands) => {
+    const id = address.split('/').at(-1);
+    sent.push([id, ...commands.map(([method]) => method)]);
+    if (!values[id]) throw new Error('the page did not answer in time');
+    return commands.map(([method]) =>
+      method === 'Runtime.evaluate'
+        ? { result: { value: values[id] } }
+        : { cookies: [{ name: 'Agent' }] },
+    );
+  };
+  const read = (extra = {}) =>
+    readNewestPage({ port: 9223, hosts: ['example.com'], markers: [], send, ...extra });
+  assert.equal((await read()).host, 'login.example.com');
+  assert.deepEqual(sent, [
+    ['old', 'Runtime.evaluate'],
+    ['new', 'Runtime.evaluate'],
+  ]);
+  values.new.ageMs = 900_000;
+  const newest = await read({ cookie: 'Agent' });
+  assert.deepEqual([newest.host, newest.session], ['www.example.com', true]);
+  delete values.new;
+  await assert.rejects(read());
+  values.new = { ...portalLook, ageMs: undefined };
+  assert.equal(await read(), undefined);
+  tabs = [];
+  assert.equal(await read(), undefined);
+  tabs = Array.from({ length: 13 }, () => tab('old', 'https://www.example.com/home'));
+  assert.equal(await read(), undefined);
+  tabs = [
+    { ...tab('old', 'https://www.example.com/'), webSocketDebuggerUrl: 'ws://10.0.0.5:9223/old' },
+  ];
+  assert.equal(await read(), undefined);
+  assert.ok(
+    sent.flat().every((item) => !/^(?:Input|Page)\./.test(item)),
+    'the look never presses, types or navigates',
+  );
+});
+
+test('a site already signed in is confirmed without a turn, a press, a limit or a strike', async (t) => {
+  const asked = [];
+  const f = await fixture({
+    siteLook: async (request) => {
+      asked.push(request);
+      return portalLook;
+    },
+  });
+  t.after(f.stop);
+  await f.drop('a.json', JSON.stringify({ site: 'disney' }));
+  await f.scan();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.presses.length, 0);
+  assert.deepEqual(asked, [{ site: 'disney', hosts: ['disneytravelagents.com'], markers: [] }]);
+  assert.match(
+    await f.read('log.txt'),
+    /^\S+ \S+ disney confirmed already signed in; nothing pressed\n$/m,
+  );
+  assert.deepEqual(await f.inboxList(), []);
+  const names = await f.list('accepted');
+  const result = JSON.parse(
+    await f.read(`accepted/${names.find((name) => name.endsWith('.result.json'))}`),
+  );
+  assert.deepEqual([result.alreadySignedIn, result.turnId], [true, undefined]);
+  const saved = JSON.parse(await f.read('replies/disney.json'));
+  assert.deepEqual(
+    [saved.confirmed, saved.cause, saved.signin, saved.reason],
+    [true, null, 'already', 'already signed in; nothing pressed'],
+  );
+  assert.equal(JSON.parse(await f.read('health.json')).sites[1].confirmed24h, 1);
+  const state = JSON.parse(
+    await readFile(join(f.dataDir, stateFile), 'utf8').catch(() => '{"accepted":[]}'),
+  );
+  assert.deepEqual(state.accepted, []);
+
+  f.advance(2_000);
+  await f.drop('b.json', JSON.stringify({ site: 'disney' }));
+  await f.scan();
+  assert.equal(f.calls.length, 0, 'a second ask in the same burst gets the same answer');
+
+  f.advance(3 * 60_000);
+  await f.drop('c.json', JSON.stringify({ site: 'disney' }));
+  await f.scan();
+  assert.equal(asked.length, 2, 'asked again soon after, the look is not trusted twice');
+  assert.equal(f.calls.length, 1);
+  f.setOutcome('u1', { turn: 'succeeded', signin: 'submitted', reply: 'SIGNED-IN' });
+  await f.scan();
+
+  f.advance(lookAgainMs);
+  await f.drop('d.json', JSON.stringify({ site: 'disney' }));
+  await f.scan();
+  assert.equal(asked.length, 3);
+  assert.equal(f.calls.length, 1);
+});
+
+test('an unclear look signs in exactly as before, and other jobs never look', async (t) => {
+  const answers = [
+    undefined,
+    { ...portalLook, passwords: 1 },
+    { ...portalLook, ageMs: 3_600_000 },
+    new Error('the browser could not be reached'),
+  ];
+  let looks = 0;
+  const f = await fixture({
+    siteLook: async () => {
+      const answer = answers[looks++];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  t.after(f.stop);
+  for (const round of [1, 2, 3, 4]) {
+    await f.drop(`r${round}.json`, JSON.stringify({ site: 'disney' }));
+    await f.scan();
+    assert.equal(f.calls.length, round);
+    f.setOutcome(`u${round}`, { turn: 'succeeded', signin: 'submitted', reply: 'SIGNED-IN' });
+    await f.scan();
+    f.advance(11 * 60_000);
+  }
+  assert.doesNotMatch(await f.read('log.txt'), /already signed in/);
+  await f.drop('s.json', JSON.stringify({ site: 'disney', job: 'status', ref: 'ABC123' }));
+  await f.scan();
+  assert.equal(looks, 4);
+  assert.equal(f.calls.length, 5);
+});
+
+test('a browser-filled form is not pressed when the site was signed in during the turn', async (t) => {
+  for (const [ageMs, presses] of [
+    [10_000, 0],
+    [90_000, 1],
+  ]) {
+    let looks = 0;
+    const f = await fixture({
+      siteLook: async () => (looks++ ? { ...portalLook, ageMs } : undefined),
+    });
+    t.after(f.stop);
+    await writeFile(
+      join(f.dataDir, checksFile),
+      JSON.stringify({ sites: { disney: { browserFilled: true } } }),
+    );
+    await f.drop('a.json', JSON.stringify({ site: 'disney' }));
+    await f.scan();
+    f.advance(60_000);
+    f.setOutcome('u1', { turn: 'waiting', signin: 'none', reply: '' });
+    await f.scan();
+    assert.equal(f.presses.length, presses, `page age ${ageMs}`);
+    if (!presses)
+      assert.match(
+        await f.read('log.txt'),
+        / disney confirmed sign-in outcome read; already signed in, nothing pressed\n$/,
+      );
+  }
 });

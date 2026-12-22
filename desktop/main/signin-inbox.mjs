@@ -20,6 +20,10 @@ export const stateFile = 'signin-state.json';
 export const checksFile = 'signin-checks.json';
 export const healthFile = 'health.json';
 export const retryDelayMs = 60_000;
+export const lookFreshMs = 5 * 60_000;
+export const lookAgainMs = 30 * 60_000;
+export const lookBurstMs = 60_000;
+export const lookTabLimit = 12;
 export const harnessLocksFile = 'harness-locks';
 export const harnessLocksDefault = '~/.local/share/deepseek-harness/vault/locks';
 export const harnessLockStaleMs = 8 * 60_000;
@@ -1010,6 +1014,7 @@ export function pageProbe(markers = []) {
     signOut,
     markers: markers.filter((marker) => lower.includes(marker)).length,
     textLength: text.trim().length,
+    ageMs: Math.round(Math.max(Date.now() - performance.timeOrigin, performance.now())),
     captcha: /captcha|are you a robot|verify you are human|checking your browser|performing security verification/.test(lower) || /^just a moment/i.test(document.title) || /recaptcha|hcaptcha|turnstile|challenges\.cloudflare\.com/i.test(frames),
     codeAsked: /verification code|one-time|security code|enter the code|code (?:was )?sent|two-factor|2fa/.test(lower),
     loginError: /incorrect|invalid (?:user ?name|email|password|credentials)|login failed|authentication failed|not recogni[sz]ed|try again/.test(lower),
@@ -1048,8 +1053,8 @@ export const filledProbe = `(() => {
   return { ok: true, x: box.left + box.width / 2, y: box.top + box.height / 2 };
 })()`;
 
-export function pickTarget(targets, hosts, prefer, targetId) {
-  const pages = (Array.isArray(targets) ? targets : []).filter((target) => {
+function sitePages(targets, hosts) {
+  return (Array.isArray(targets) ? targets : []).filter((target) => {
     if (target?.type !== 'page' || typeof target.webSocketDebuggerUrl !== 'string') return false;
     try {
       const url = new URL(target.url);
@@ -1058,6 +1063,10 @@ export function pickTarget(targets, hosts, prefer, targetId) {
       return false;
     }
   });
+}
+
+export function pickTarget(targets, hosts, prefer, targetId) {
+  const pages = sitePages(targets, hosts);
   if (targetId) return pages.find((target) => target.id === targetId);
   if (prefer)
     for (const target of pages) if (new URL(target.url).hostname === prefer) return target;
@@ -1107,8 +1116,8 @@ function cdpSend(address, commands, timeoutMs) {
   });
 }
 
-async function cdpEvaluate(address, expression, timeoutMs) {
-  const [result] = await cdpSend(
+async function cdpEvaluate(address, expression, timeoutMs, send = cdpSend) {
+  const [result] = await send(
     address,
     [['Runtime.evaluate', { expression, returnByValue: true, timeout: timeoutMs }]],
     timeoutMs,
@@ -1118,6 +1127,11 @@ async function cdpEvaluate(address, expression, timeoutMs) {
   return result.result.value;
 }
 
+function loopbackTarget(target) {
+  const address = new URL(target.webSocketDebuggerUrl);
+  return address.hostname === '127.0.0.1' || address.hostname === 'localhost';
+}
+
 async function siteTarget(port, hosts, prefer, timeoutMs, targetId) {
   if (!/^\d{2,5}$/.test(String(port))) return undefined;
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
@@ -1125,9 +1139,7 @@ async function siteTarget(port, hosts, prefer, timeoutMs, targetId) {
   });
   if (!response.ok) return undefined;
   const target = pickTarget(await response.json(), hosts, prefer, targetId);
-  if (!target) return undefined;
-  const address = new URL(target.webSocketDebuggerUrl);
-  return address.hostname === '127.0.0.1' || address.hostname === 'localhost' ? target : undefined;
+  return target && loopbackTarget(target) ? target : undefined;
 }
 
 export async function pressFilledForm({
@@ -1229,10 +1241,13 @@ export async function readSitePage({
   timeoutMs = 5000,
 }) {
   const target = await siteTarget(port, hosts, prefer, timeoutMs, targetId);
-  if (!target) return undefined;
-  const look = await cdpEvaluate(target.webSocketDebuggerUrl, pageProbe(markers), timeoutMs);
+  return target ? readTarget(target, { markers, cookie, timeoutMs }) : undefined;
+}
+
+async function readTarget(target, { markers, cookie, timeoutMs, send = cdpSend }) {
+  const look = await cdpEvaluate(target.webSocketDebuggerUrl, pageProbe(markers), timeoutMs, send);
   const session = cookie
-    ? await sessionPresent(target.webSocketDebuggerUrl, target.url, cookie, timeoutMs).catch(
+    ? await sessionPresent(target.webSocketDebuggerUrl, target.url, cookie, timeoutMs, send).catch(
         () => false,
       )
     : undefined;
@@ -1247,7 +1262,47 @@ export async function readSitePage({
     captcha: look.captcha === true,
     codeAsked: look.codeAsked === true,
     loginError: look.loginError === true,
+    ...(Number.isFinite(look.ageMs) ? { ageMs: look.ageMs } : {}),
   };
+}
+
+// Reads every open tab of the site and returns the page that loaded last, because an old tab keeps
+// showing its signed-in page long after the session ended. Any tab it cannot read makes the answer unclear.
+export async function readNewestPage({
+  port,
+  hosts,
+  markers,
+  cookie,
+  timeoutMs = 5000,
+  send = cdpSend,
+}) {
+  if (!/^\d{2,5}$/.test(String(port))) return undefined;
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) return undefined;
+  const pages = sitePages(await response.json(), hosts);
+  if (!pages.length || pages.length > lookTabLimit || !pages.every(loopbackTarget))
+    return undefined;
+  const looks = await Promise.all(
+    pages.map((target) => readTarget(target, { markers, cookie, timeoutMs, send })),
+  );
+  if (!looks.every((look) => Number.isFinite(look.ageMs))) return undefined;
+  return looks.reduce((newest, look) => (look.ageMs < newest.ageMs ? look : newest));
+}
+
+export function cdpSiteLook(dataDir) {
+  return async ({ hosts, markers, cookie }) => {
+    const port = ((await readSmall(join(dataDir, 'browser-cdp'), 64)) ?? '').trim();
+    return readNewestPage({ port, hosts, markers, cookie }).catch(() => undefined);
+  };
+}
+
+export function alreadySignedIn(look, check, url, freshMs = lookFreshMs) {
+  if (!look || !(look.ageMs >= 0 && look.ageMs <= freshMs)) return false;
+  if (look.host !== new URL(url).hostname) return false;
+  if (look.captcha || look.codeAsked || look.loginError) return false;
+  return pageVerdict(look, check).ok;
 }
 
 export function cdpPageCheck(dataDir) {
@@ -1367,6 +1422,8 @@ export function startSigninInbox(options) {
   const origins = options.origins ?? new Map();
   const pageCheck = options.pageCheck;
   const pressFilled = options.pressFilled;
+  const siteLook = options.siteLook;
+  const lookedAt = new Map();
   const filledWaitMs = options.limits?.filledWaitMs ?? 20_000;
   const harnessLocks = options.harnessLocks ?? '';
   const harnessHeld = (site) =>
@@ -1610,6 +1667,7 @@ export function startSigninInbox(options) {
       await log(result.site, 'rejected', 'file changed while being claimed');
       return 'done';
     }
+    if (result.job === 'signin' && (await confirmByLook(result, base, stamp))) return 'done';
     const ready = await Promise.resolve()
       .then(() => isIdle(result.job))
       .catch(() => false);
@@ -1669,6 +1727,50 @@ export function startSigninInbox(options) {
     ).catch(() => {});
     await log(result.key, 'accepted', 'posted');
     return 'done';
+  }
+
+  async function signedInLook(site, freshMs) {
+    const url = sites.get(site);
+    if (!siteLook || !url) return undefined;
+    const check = await checksFor(site);
+    const look = await Promise.resolve()
+      .then(() =>
+        siteLook({
+          site,
+          hosts: siteHosts(url, origins.get(site) ?? []),
+          markers: check.signedIn,
+          ...(check.sessionCookie ? { cookie: check.sessionCookie } : {}),
+        }),
+      )
+      .catch(() => undefined);
+    return alreadySignedIn(look, check, url, freshMs) ? look : undefined;
+  }
+
+  // One look may answer for a site; asked again after that, the caller still found it signed out, so Nod signs in.
+  async function confirmByLook(result, base, stamp) {
+    const { site } = result;
+    const last = lookedAt.get(site);
+    const since = last === undefined ? Infinity : clock() - last;
+    if (since >= lookBurstMs && since < lookAgainMs) return false;
+    const look = await signedInLook(site, lookFreshMs);
+    if (!look) return false;
+    if (since >= lookAgainMs) lookedAt.set(site, clock());
+    const reason = 'already signed in; nothing pressed';
+    const verdict = { confirmed: true, cause: null, reason, look };
+    const outcome = { turn: null, signin: 'already', reply: '' };
+    await writeNew(
+      join(acceptedDirectory, `${base}.result.json`),
+      `${JSON.stringify(
+        { site, job: result.job, url: result.url, acceptedAt: stamp.text, alreadySignedIn: true },
+        null,
+        2,
+      )}\n`,
+    ).catch(() => {});
+    await saveReply(site, undefined, outcome, verdict);
+    await keep(site, {}, 'confirmed', verdict, outcome);
+    await log(site, 'confirmed', reason);
+    verdictWritten = true;
+    return true;
   }
 
   function post(result, retry = false) {
@@ -1741,7 +1843,7 @@ export function startSigninInbox(options) {
       verdict.confirmed ? 'confirmed' : 'unconfirmed',
       `${key.includes('.') ? 'job' : 'sign-in'} outcome read${
         !key.includes('.') && verdict.cause ? ` (${verdict.cause})` : ''
-      }${entry.retried ? ' after one more try' : ''}${entry.filled ? ' after the browser-filled sign-in' : ''}`,
+      }${entry.retried ? ' after one more try' : ''}${entry.filled ? ' after the browser-filled sign-in' : ''}${entry.seen ? '; already signed in, nothing pressed' : ''}`,
     );
     verdictWritten = true;
   }
@@ -1889,6 +1991,17 @@ export function startSigninInbox(options) {
         sites.has(key) &&
         (await checksFor(key)).browserFilled
       ) {
+        const look = await signedInLook(key, Math.min(clock() - at, lookFreshMs));
+        if (look) {
+          await finish(
+            key,
+            { ...entry, seen: true },
+            { confirmed: true, cause: null, reason: 'already signed in; nothing pressed', look },
+            outcome,
+            false,
+          );
+          continue;
+        }
         const pressed = await Promise.resolve()
           .then(() =>
             pressFilled({
@@ -2008,6 +2121,7 @@ export function startSigninInbox(options) {
               signOut: look.signOut,
               markers: look.markers,
               ...(typeof look.session === 'boolean' ? { session: look.session } : {}),
+              ...(Number.isFinite(look.ageMs) ? { ageMs: look.ageMs } : {}),
             },
           }
         : {}),
