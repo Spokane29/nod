@@ -77,10 +77,12 @@ function classicVacationsId(url: string) {
 }
 
 // Sites whose sign-in form asks for the email first and shows the password only on a second screen.
+// Azamara Connect also asks, in between, to choose Email or Password (owner 2026-12-30: "you have to read the page,
+// and choose email or password, then the password screen shows up, its not standard").
 const twoStepHosts = new Set(['connect.azamara.com']);
 function twoStepSignin(url: string) {
   return twoStepHosts.has(new URL(url).hostname)
-    ? 'This sign-in form has two steps. The first screen shows only the Email field: use sign_in with the saved Vault login and pass the button that continues (such as Next or Sign In) as the submit control. Then wait for the Password field and use sign_in again with the same saved Vault login to fill the password, passing the sign-in button as the submit control. A form that still shows only the Email field is not finished. '
+    ? 'This sign-in form has two steps. The first screen shows only the Email field: use sign_in with the saved Vault login and pass the button that continues (such as Next or Sign In) as the submit control. Then wait for the Password field and use sign_in again with the same saved Vault login to fill the password, passing the sign-in button as the submit control. A form that still shows only the Email field is not finished. Between the two screens this site may ask how to verify, with two choices, Email and Password: read the choices, choose Password, and press the button that belongs to the Password choice (such as Select); never choose Email, because that sends a one-time code. Only then does the Password field show. If you cannot tell which button belongs to Password, stop and report what the page shows; do not guess. On this site a page that shows the agent menu (such as Bookings or My Account) and no Email or Password field is the signed-in page: press nothing there and report that it is signed in. '
     : '';
 }
 

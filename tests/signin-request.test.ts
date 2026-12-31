@@ -89,6 +89,7 @@ test('Classic Vacations gets its agency number before the usual Vault sign-in', 
 
 test('an email-first sign-in form is told to sign in twice', () => {
   const message = signinMessage('https://connect.azamara.com/home');
+  assert.match(message, /choose Password.*never choose Email.*press nothing there and report that it is signed in/);
   assert.match(
     message,
     /two steps.*only the Email field.*use sign_in again with the same saved Vault login.*If the page shows a sign-in form/,
